@@ -1,4 +1,3 @@
-
 users = [838890371,1657954110]
 #EL PRIMER USUARIO ES EL ADMIN, LOS USUARIOS VAN SEPARADOS POR , EN FORMA QUE QUEDA [0000000,0000000,0000000]
 cloud_space_gb = 80
@@ -107,12 +106,15 @@ for u in users:
 cc = 0
 cloud_space = cloud_space_gb*1024*1024*1024
 timed = time.time()
+
+# [FIX 1] Uso correcto de context managers para no filtrar descriptores
 async def upload_div(ruta_archivo,user_id, msg_id, tamano_parte_mb, cd):
     tamano_parte_bytes = tamano_parte_mb * 1024 * 1024
     lista_archivos_divididos = []
     tamano_archivo = os.path.getsize(cd+"/"+ruta_archivo)
     if tamano_archivo < tamano_parte_bytes:
-        open(cd+"/temp/"+ruta_archivo,"wb").write(open(cd+"/"+ruta_archivo,"rb").read())
+        with open(cd+"/"+ruta_archivo, "rb") as fi, open(cd+"/temp/"+ruta_archivo, "wb") as fo:
+            shutil.copyfileobj(fi, fo)
         lista_archivos_divididos.append(ruta_archivo)
     else:
         with open(cd+"/"+ruta_archivo, 'rb') as archivo_original:
@@ -127,29 +129,33 @@ async def upload_div(ruta_archivo,user_id, msg_id, tamano_parte_mb, cd):
                 lista_archivos_divididos.append(nombre_parte)
                 numero_parte += 1
     return lista_archivos_divididos
+
+# [FIX 2] Eliminado zipfile.MultiFile (no existe). Ahora comprime en zip y divide en partes .7z.NNN
 async def ziper(file, user_id, msg_id, zips):
     file_size = os.path.getsize(file)
     zipy = int(zips) * 1024 * 1024
     filed = []
     if file_size > zipy:
-    	mult_file = zipfile.MultiFile(file,zipy)
-    	zip = zipfile.ZipFile(mult_file,  mode='w', compression=zipfile.ZIP_DEFLATED)
-    	zip.write(file)
-    	zip.close()
-    	mult_file.close()
-    	ti = 1
-    	te = True
-    	await bot.edit_message(user_id, msg_id, "<b>[✓]</b> #seven #local\n\n<code>Dividido</code>", parse_mode='HTML')
-    	while te:
-    		if exists(file+'.7z.{:03d}'.format(ti)):
-    			file_named = file+'.7z.{:03d}'.format(ti)
-    			ti += 1
-    			filed.append(file_named.split("/")[-1])
-    		else:
-    			te = False
+        zip_temp = file + ".zip"
+        with zipfile.ZipFile(zip_temp, 'w', zipfile.ZIP_DEFLATED) as zf:
+            zf.write(file, os.path.basename(file))
+        ti = 1
+        with open(zip_temp, 'rb') as src:
+            while True:
+                chunk = src.read(zipy)
+                if not chunk:
+                    break
+                part_name = file + '.7z.{:03d}'.format(ti)
+                with open(part_name, 'wb') as dst:
+                    dst.write(chunk)
+                filed.append(part_name.split("/")[-1])
+                ti += 1
+        os.unlink(zip_temp)
+        await bot.edit_message(user_id, msg_id, "<b>[✓]</b> #seven #local\n\n<code>Dividido</code>", parse_mode='HTML')
     else:
-    	filed = [file.split("/")[-1]]
+        filed = [file.split("/")[-1]]
     return filed
+
 def new_process(pid):
     global procesos
     procesos.append(pid)
@@ -249,6 +255,9 @@ def isuser(u):
         if user == u:
             return True
     return False
+
+# [FIX 3] Subida corregida: no cerrar sesión, nombre basename, archivo con context manager,
+#         CSRF correcto, comprobación de status, raw string para "\/"
 async def upload(path, host, username, password, repo, session, chat_id, user_id):
     global bitzero
     global ghost
@@ -258,40 +267,57 @@ async def upload(path, host, username, password, repo, session, chat_id, user_id
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.72 Safari/537.36"}
     if bitzero == 1:
         spypng = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82'
-        open(path+f"_#{user_id}@bitzero.png","wb").write(spypng+open(path,"rb").read())
+        new_path = path + f"_#{user_id}@bitzero.png"
+        with open(path, "rb") as fi, open(new_path, "wb") as fo:
+            fo.write(spypng + fi.read())
         os.unlink(path)
-        path = path+f"_#{user_id}@bitzero.png"
+        path = new_path
     elif bitzero == 2:
         spypng = '<!DOCTYPE html>\n<html lang="es">\n<bytes>'
         spypng2 = '</bytes></html>'
         with open(path, 'rb') as file:
             bytes_data = file.read()
         base64_data = base64.b64encode(bytes_data).decode('utf-8')
-        open(path+f"_#{user_id}@bitzero.html","w").write(spypng+base64_data+spypng2)
+        new_path = path + f"_#{user_id}@bitzero.html"
+        with open(new_path, "w") as fo:
+            fo.write(spypng + base64_data + spypng2)
         os.unlink(path)
-        path = path+f"_#{user_id}@bitzero.html"
-    else:
-        None
-    with session as upload:
-            submission_page = upload.get(f"{ghost}/submission/wizard/2?submissionId={grepo}#step-2", headers=headers,verify=False)
-            token = submission_page.text.split('"csrfToken":"')[1].split('"')[0]
-            # Realizar la carga del archivo
-            files_data = {
-                "fileStage": "2",
-                "name[es_ES]": path,
-                "name[en_US]": path
-            }
-            files = {
-                "file": open(path, "rb")
-            }
-            headers["X-Csrf-Token"] = token
-            file_upload = upload.post(f"{ghost}/api/v1/submissions/{grepo}/files", data=files_data, files=files, headers=headers,verify=False)
-            # Obtener el ID del archivo subido
-            print(file_upload.text)
-            file_id = file_upload.text.split('_href":"')[1].split('"')[0].replace("\/", "/").split("/")[-1]
-            # Generar el enlace de descarga del archivo
-            link = file_id
-            return link
+        path = new_path
+
+    # NO usar "with session as upload:" porque cierra la sesión al terminar la primera parte
+    upload_session = session
+
+    submission_page = upload_session.get(f"{ghost}/submission/wizard/2?submissionId={grepo}#step-2", headers=headers, verify=False)
+    token = submission_page.text.split('"csrfToken":"')[1].split('"')[0]
+    headers["X-Csrf-Token"] = token
+
+    file_name = os.path.basename(path)
+    files_data = {
+        "fileStage": "2",
+        "name[es_ES]": file_name,
+        "name[en_US]": file_name,
+    }
+
+    with open(path, "rb") as f:
+        files = {"file": f}
+        file_upload = upload_session.post(
+            f"{ghost}/api/v1/submissions/{grepo}/files",
+            data=files_data, files=files, headers=headers, verify=False
+        )
+
+    if file_upload.status_code >= 400:
+        raise Exception(f"Upload failed {file_upload.status_code}: {file_upload.text[:200]}")
+
+    print(file_upload.text)
+    try:
+        file_id = file_upload.json()["_href"].rstrip("/").split("/")[-1]
+    except Exception:
+        file_id = file_upload.text.split('_href":"')[1].split('"')[0].replace(r"\/", "/").rstrip("/").split("/")[-1]
+
+    link = file_id
+    return link
+
+# [FIX 4] delete_cloud: agregado verify=False (certificado de la UCI suele estar caducado)
 async def delete_cloud(fileId, up):
     global bitzero
     global ghost
@@ -299,8 +325,9 @@ async def delete_cloud(fileId, up):
     global gpass
     global grepo
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.72 Safari/537.36"}
-    csrfToken = up.get(f"{ghost}/submission/wizard/2?submissionId={grepo}", headers=headers).text.split('csrfToken":"')[1].split('",')[0]
-    t = up.post(f"{ghost}/api/v1/submissions/{grepo}/files/{fileId}?stageId=1",headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.72 Safari/537.36","x-http-method-override": "DELETE","x-requested-with":"XMLHttpRequest","x-csrf-token":csrfToken})
+    csrfToken = up.get(f"{ghost}/submission/wizard/2?submissionId={grepo}", headers=headers, verify=False).text.split('csrfToken":"')[1].split('",')[0]
+    t = up.post(f"{ghost}/api/v1/submissions/{grepo}/files/{fileId}?stageId=1",headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.72 Safari/537.36","x-http-method-override": "DELETE","x-requested-with":"XMLHttpRequest","x-csrf-token":csrfToken}, verify=False)
+
 bot = TelegramClient(f'BitZerOT', api_id, api_hash).start(bot_token=bot_token)
 if not os.path.exists("./database"):
     os.mkdir("./database")
@@ -726,16 +753,20 @@ async def techdev_bot(event):
 	                    current = 0
 	                    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.72 Safari/537.36"}
 	                    up = requests.Session()
-	                    getToken = up.get(ghost+"/login",headers=headers,verify=False)
-	                    token = BeautifulSoup(getToken.text,"html.parser").find('input',{'name':'csrfToken'})
-	                    login_data = {"password": gpass,"remember": 1,"source": "","username": guser,"csrfToken":token}
-	                    login_response = up.post(f"{ghost}/login/signIn", params=login_data, headers=headers,verify=False)
+	                    # [FIX 5] Login OJS: data= en vez de params= y csrfToken desde .get('value')
+	                    getToken = up.get(ghost+"/login", headers=headers, verify=False)
+	                    csrf_input = BeautifulSoup(getToken.text, "html.parser").find('input', {'name': 'csrfToken'})
+	                    csrf_value = csrf_input.get('value') if csrf_input else ''
+	                    login_data = {"password": gpass, "remember": 1, "source": "", "username": guser, "csrfToken": csrf_value}
+	                    login_response = up.post(f"{ghost}/login/signIn", data=login_data, headers=headers, verify=False)
+	                    if login_response.status_code >= 400 or "signIn" in login_response.url:
+	                        raise Exception(f"Login fallido: {login_response.status_code}")
 	                    token = ""
 	                    for d in div:
 	                        porcentaje = round((current/total)*100,1)
 	                        current += 1
 	                        await bot.edit_message(user_id,msg_id,f"[✓] #upload #local #enproceso #allpower\n\n<i>{d}</i>\n\n<code>Subiendo {current}/{total} {porcentaje}%</code>", parse_mode="HTML")
-	                        upid = await upload(cd+"/temp/"+d, ghost, guser,gpass,grepo,up, msg_id, user_id)
+	                        upid = await upload(cd+"/temp/"+d, ghost, guser, gpass, grepo, up, msg_id, user_id)
 	                        token += str(upid)+"-"
 	                    token += "/"
 	                    token = token.replace("-/","")
@@ -760,9 +791,9 @@ async def techdev_bot(event):
 	                await bot.delete_messages(user_id, msg_id)
 	                unlink(cd+"/temp")
 	                fin_process(pid)
-	            except:
+	            except Exception as e:
 	                fin_process(pid)
-	                await bot.edit_message(user_id, msg_id, f"[•] #upload #local #error\n\n<code>Compruebe el estado de la nube o si el modo de subida a sido correctamente seleccionado</code>", parse_mode="HTML")
+	                await bot.edit_message(user_id, msg_id, f"[•] #upload #local #error\n\n<code>Error: {str(e)[:150]}</code>", parse_mode="HTML")
 	            break
 	        else:
 	            if not w == c:
@@ -789,10 +820,12 @@ async def techdev_bot(event):
 	            current = 0
 	            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.72 Safari/537.36"}
 	            up = requests.Session()
-	            getToken = up.get(ghost+"/login",headers=headers,verify=False)
-	            token = BeautifulSoup(getToken.text,"html.parser").find('input',{'name':'csrfToken'})
-	            login_data = {"password": gpass,"remember": 1,"source": "","username": guser,"csrfToken":token}
-	            login_response = up.post(f"{ghost}/login/signIn", params=login_data, headers=headers,verify=False)
+	            # [FIX 6] Login OJS corregido en /rmc
+	            getToken = up.get(ghost+"/login", headers=headers, verify=False)
+	            csrf_input = BeautifulSoup(getToken.text, "html.parser").find('input', {'name': 'csrfToken'})
+	            csrf_value = csrf_input.get('value') if csrf_input else ''
+	            login_data = {"password": gpass, "remember": 1, "source": "", "username": guser, "csrfToken": csrf_value}
+	            login_response = up.post(f"{ghost}/login/signIn", data=login_data, headers=headers, verify=False)
 	            for t in fids_split:
 	                await bot.edit_message(user_id,msg_id,f"[•] #rm #cloud #enproceso\n\n<code>Eliminando {round((current/total)*100,1)}%</code>", parse_mode="HTML")
 	                await delete_cloud(t, up)
@@ -849,10 +882,12 @@ async def techdev_bot(event):
 	       current = 0
 	       headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.72 Safari/537.36"}
 	       up = requests.Session()
-	       getToken = up.get(ghost+"/login",headers=headers,verify=False)
-	       token = BeautifulSoup(getToken.text,"html.parser").find('input',{'name':'csrfToken'})
-	       login_data = {"password": gpass,"remember": 1,"source": "","username": guser,"csrfToken":token}
-	       login_response = up.post(f"{ghost}/login/signIn", params=login_data, headers=headers,verify=False)
+	       # [FIX 7] Login OJS corregido en /rmc_token
+	       getToken = up.get(ghost+"/login", headers=headers, verify=False)
+	       csrf_input = BeautifulSoup(getToken.text, "html.parser").find('input', {'name': 'csrfToken'})
+	       csrf_value = csrf_input.get('value') if csrf_input else ''
+	       login_data = {"password": gpass, "remember": 1, "source": "", "username": guser, "csrfToken": csrf_value}
+	       login_response = up.post(f"{ghost}/login/signIn", data=login_data, headers=headers, verify=False)
 	       await bot.send_message(user_id,f"[•] #rmc_token #cloud #eliminando\n\n<code>Iniciando...</code>", parse_mode="HTML")
 	       addnum = 0
 	       for token in tokens:
